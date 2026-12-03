@@ -285,6 +285,8 @@
       <div class="field"><span class="lbl">Quem pagou?</span><div class="chips" id="g-pagou" role="group" aria-label="Quem pagou">${PEOPLE.map(p => `<button type="button" class="chip p" data-act="g-pay" data-p="${p.id}">${avatar(p.id)}${esc(p.name)}</button>`).join("")}</div></div>
       <div class="field"><div style="display:flex;align-items:center"><span class="lbl" style="flex:1">Dividir entre</span><button type="button" class="link" data-act="g-all">Todo mundo</button></div>
         <div class="chips" id="g-quem" role="group" aria-label="Dividir entre">${PEOPLE.map(p => `<button type="button" class="chip p" data-act="g-part" data-p="${p.id}">${avatar(p.id)}${esc(p.name)}</button>`).join("")}</div></div>
+      <div class="seg" id="g-mode" role="group" aria-label="Como dividir"><button type="button" data-act="g-mode" data-v="igual">Partes iguais</button><button type="button" data-act="g-mode" data-v="valor">Valores diferentes</button></div>
+      <div id="g-vals" hidden></div>
       <div class="each" id="g-each" aria-live="polite"></div>
       <div class="field"><label for="g-day">Dia</label><select id="g-day">${DAYS.map(d => `<option value="${d.d}">${d.wk} ${d.d}</option>`).join("")}</select></div>
       <button class="btn primary big" type="submit" data-save>Lançar</button>
@@ -302,13 +304,50 @@
     </form></div>`;
   }
   function showSheet(id) { $$(".sheet").forEach(s => { s.hidden = s.id !== id; }); document.body.style.overflow = id ? "hidden" : ""; const s = id && $("#" + id); if (s) s.scrollTop = 0; }
+  // Divide `cents` conforme a tela. Em "valores diferentes", quem ficou em branco racha o resto por igual.
+  function split(cents) {
+    const ps = IDS.filter(p => gs.parts.has(p));
+    if (!ps.length) return { err: "Escolhe pelo menos uma pessoa." };
+    if (gs.mode !== "valor") return { parts: Object.fromEntries(ps.map(p => [p, 1])), blank: ps };
+    const out = {}, blank = []; let sum = 0;
+    for (const p of ps) {
+      const raw = String(gs.vals[p] || "").trim();
+      if (!raw) { blank.push(p); continue; }
+      const c = QG.parseMoney(raw);
+      if (c == null) return { err: "O valor de " + nm(p) + " não tá certo. Pra tirar alguém, desmarca o nome." };
+      out[p] = c; sum += c;
+    }
+    if (!cents) return { blank, sum };
+    const rest = cents - sum;
+    if (rest < 0) return { err: "Os valores passam do total em " + brl(-rest) + ".", blank };
+    if (!blank.length) { if (rest > 0) return { err: "Faltam " + brl(rest) + " pra fechar o total.", blank }; }
+    else {
+      if (rest < blank.length) return { err: "Não sobrou nada pra " + QG.names(blank) + ". Ajusta os valores ou desmarca.", blank };
+      const each = Math.floor(rest / blank.length); let extra = rest - each * blank.length;
+      for (const q of blank) { out[q] = each + (extra > 0 ? 1 : 0); if (extra > 0) extra--; }
+    }
+    return { parts: out, blank, rest };
+  }
+  function renderVals() {
+    const ps = IDS.filter(p => gs.parts.has(p));
+    $("#g-vals").innerHTML = ps.map(p => `<div style="display:flex;align-items:center;gap:10px;padding:5px 0">${avatar(p)}<label for="g-v-${p}" style="flex:1;color:var(--ink);font-size:16px">${esc(nm(p))}</label><input id="g-v-${p}" data-val="${p}" inputmode="decimal" autocomplete="off" maxlength="10" style="width:128px;text-align:right" value="${esc(gs.vals[p] || "")}"></div>`).join("");
+  }
   function paintGasto() {
     $$("#g-cats .chip").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.cat === gs.cat)));
     $$("#g-pagou .chip").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.p === gs.paidBy)));
     $$("#g-quem .chip").forEach(b => b.setAttribute("aria-pressed", String(gs.parts.has(b.dataset.p))));
-    const c = QG.parseMoney($("#g-valor").value), n = gs.parts.size, el = $("#g-each");
-    if (!n) el.textContent = "Escolhe pelo menos uma pessoa.";
-    else if (gs.uneven) el.textContent = "Mantendo a divisão desigual que já estava.";
+    $$("#g-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === gs.mode)));
+    const valor = gs.mode === "valor";
+    $("#g-vals").hidden = !valor;
+    const c = QG.parseMoney($("#g-valor").value), n = gs.parts.size, el = $("#g-each"), r = split(c);
+    if (valor) $$("#g-vals input").forEach(i => { const v = r.parts && r.blank.includes(i.dataset.val) ? r.parts[i.dataset.val] : null; i.placeholder = v != null ? brl(v).replace("R$ ", "") : "resto"; });
+    if (r.err) el.textContent = r.err;
+    else if (valor) {
+      if (!c) el.textContent = "Põe o total lá em cima e o valor de quem é diferente. Quem ficar em branco racha o resto.";
+      else if (r.blank.length === n) el.textContent = "Preenche só quem é diferente. Quem ficar em branco racha o resto por igual.";
+      else if (r.blank.length) el.textContent = "O resto (" + brl(r.rest) + ") fica " + (r.blank.length === 1 ? "com " + nm(r.blank[0]) : "dividido entre " + QG.names(r.blank)) + ".";
+      else el.textContent = "Fechou o total.";
+    }
     else if (!c) el.textContent = n === 1 ? "Só pra " + nm([...gs.parts][0]) : "Dividido igual entre " + n;
     else el.textContent = n === 1 ? brl(c) + " só pra " + nm([...gs.parts][0]) : brl(Math.round(c / n)) + " pra cada um (" + n + ")";
   }
@@ -316,10 +355,11 @@
     if (!QG.guard()) return;
     const g = id ? S.gastos.find(x => x._id === id) : null;
     if (id && !g) { QG.toast("Esse gasto não existe mais."); return; }
-    gs.id = g ? g._id : null; gs.saving = false; gs.uneven = false;
+    gs.id = g ? g._id : null; gs.saving = false; gs.mode = "igual"; gs.vals = {};
     if (g) {
       gs.paidBy = g.paidBy; gs.parts = new Set(partIds(g)); gs.cat = g.cat || "outros"; gs.catTouched = true;
-      const w = Object.values(obj(g.parts)).filter(x => x > 0); gs.uneven = w.some(x => x !== w[0]);
+      const sh = R.shares(g), w = Object.values(sh);
+      if (w.some(x => Math.abs(x - w[0]) > 1)) { gs.mode = "valor"; for (const q in sh) gs.vals[q] = (sh[q] / 100).toFixed(2).replace(".", ","); }
       $("#g-valor").value = (g.cents / 100).toFixed(2).replace(".", ","); $("#g-desc").value = g.desc || ""; $("#g-day").value = g.day || day0();
     } else {
       const last = S.gastos.slice().sort((a, b) => (b.at || 0) - (a.at || 0))[0];
@@ -330,7 +370,7 @@
     $("#g-title").textContent = g ? "Editar gasto" : "Lançar gasto";
     $$("#g-form [data-save]").forEach(b => { b.disabled = false; b.textContent = g ? "Salvar" : "Lançar"; });
     $("#g-del").hidden = !g;
-    paintGasto(); showSheet("sh-gasto");
+    renderVals(); paintGasto(); showSheet("sh-gasto");
     if (!g) { try { $("#g-valor").focus(); } catch (e) { /* ok */ } }
   }
   QG.openGasto = openGasto;
@@ -338,10 +378,11 @@
     if (gs.saving || !QG.guard()) return;
     const cents = QG.parseMoney($("#g-valor").value);
     if (!cents) { QG.toast("Põe o valor."); $("#g-valor").focus(); return; }
-    if (!gs.parts.size) { QG.toast("Escolhe entre quem dividir."); return; }
+    const sp = split(cents);
+    if (sp.err) { QG.toast(sp.err); return; }
     const cur = gs.id ? S.gastos.find(x => x._id === gs.id) : null;
     if (gs.id && !cur) { QG.toast("Esse gasto foi apagado por outra pessoa."); showSheet(null); return; }
-    const parts = {}; for (const p of gs.parts) parts[p] = cur && gs.uneven && obj(cur.parts)[p] > 0 ? cur.parts[p] : 1;
+    const parts = sp.parts;
     const desc = $("#g-desc").value.trim() || QG.CATS.find(c => c.id === gs.cat).name;
     const data = { desc, cents, cat: gs.cat, paidBy: gs.paidBy, parts, day: $("#g-day").value || day0() };
     const bad = R.validate(Object.assign({}, data), IDS);
@@ -397,8 +438,9 @@
     else if (a === "del-acerto") { if (QG.guard() && QG.confirmTap(b)) await QG.remove("acertos", d.id); }
     else if (a === "g-cat") { gs.cat = d.cat; gs.catTouched = true; paintGasto(); }
     else if (a === "g-pay") { gs.paidBy = d.p; paintGasto(); }
-    else if (a === "g-part") { gs.parts.has(d.p) ? gs.parts.delete(d.p) : gs.parts.add(d.p); gs.uneven = false; paintGasto(); }
-    else if (a === "g-all") { gs.parts = new Set(IDS); gs.uneven = false; paintGasto(); }
+    else if (a === "g-part") { gs.parts.has(d.p) ? gs.parts.delete(d.p) : gs.parts.add(d.p); renderVals(); paintGasto(); }
+    else if (a === "g-all") { gs.parts = new Set(IDS); renderVals(); paintGasto(); }
+    else if (a === "g-mode") { gs.mode = d.v; paintGasto(); if (d.v === "valor") { const i = $("#g-vals input"); if (i) try { i.focus(); } catch (err) { /* ok */ } } }
     else if (a === "g-del") { if (QG.guard() && QG.confirmTap(b) && await QG.remove("gastos", gs.id)) { showSheet(null); QG.toast("Gasto apagado."); } }
     else if (a === "day") { rl.day = d.day; renderRole(); }
     else if (a === "mine") { rl.mine = d.v === "1"; renderRole(); }
@@ -470,6 +512,7 @@
   function onInput(e) {
     const t = e.target;
     if (t.id === "g-valor") paintGasto();
+    else if (t.dataset.val) { gs.vals[t.dataset.val] = t.value; paintGasto(); }
     else if (t.id === "g-desc" && !gs.catTouched) {
       const s = t.value.toLowerCase(), hit = GUESS.find(([, re]) => re.test(s));
       const cat = hit ? hit[0] : "outros";
