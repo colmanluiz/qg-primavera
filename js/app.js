@@ -33,10 +33,11 @@
   const day0 = () => QG.today() || "02";
   const fans = i => IDS.filter(p => obj(i.fans)[p] === true);
   const partIds = g => Object.keys(R.shares(g));
+  // Dívidas caso a caso: só se compensa o que é entre as mesmas duas pessoas (nunca com terceiros).
   function money() {
-    const bal = R.balances(IDS, S.gastos, S.acertos), nets = {};
-    for (const p of IDS) nets[p] = bal[p] ? bal[p].net : 0;
-    return { bal, tr: R.settle(nets) };
+    const bal = R.balances(IDS, S.gastos, S.acertos);
+    const pairs = R.direct(S.gastos, S.acertos).filter(t => IDS.includes(t.from) && IDS.includes(t.to));
+    return { bal, pairs, tr: pairs.filter(t => t.cents > 0) };
   }
 
   /* ================= linhas compartilhadas ================= */
@@ -97,9 +98,11 @@
     } else {
       const b = bal[me] || { net: 0, share: 0 }, mine = tr.filter(t => t.from === me || t.to === me);
       h += `<h1>Oi, ${esc(nm(me))}</h1><div class="card saldo">`;
+      const owe = mine.filter(t => t.from === me).reduce((t, x) => t + x.cents, 0), owed = mine.filter(t => t.to === me).reduce((t, x) => t + x.cents, 0);
       if (!S.gastos.length) h += `<div><div class="lbl">Seu saldo</div><div class="big">R$ 0,00</div></div><p class="muted">Ninguém lançou gasto ainda. Pagou alguma coisa? Lança aí que o app divide.</p>`;
-      else if (b.net < 0) h += `<div><div class="lbl">Você deve</div><div class="big neg">${brl(-b.net)}</div></div>`;
-      else if (b.net > 0) h += `<div><div class="lbl">Você tem a receber</div><div class="big pos">${brl(b.net)}</div></div>`;
+      else if (owe && owed) h += `<div style="display:flex;gap:16px;flex-wrap:wrap"><div style="flex:1;min-width:120px"><div class="lbl">Você deve</div><div class="big neg" style="font-size:32px">${brl(owe)}</div></div><div style="flex:1;min-width:120px"><div class="lbl">Te devem</div><div class="big pos" style="font-size:32px">${brl(owed)}</div></div></div>`;
+      else if (owe) h += `<div><div class="lbl">Você deve</div><div class="big neg">${brl(owe)}</div></div>`;
+      else if (owed) h += `<div><div class="lbl">Você tem a receber</div><div class="big pos">${brl(owed)}</div></div>`;
       else h += `<div><div class="lbl">Seu saldo</div><div class="big">Zerado</div></div><p class="muted">Você não deve nada e ninguém te deve.</p>`;
       if (mine.length) h += `<ul>${mine.map(t => trRow(t, true)).join("")}</ul>`;
       if (S.gastos.length) h += `<p class="muted" style="font-size:14px">Sua parte nos gastos até agora: <b class="num">${brl(b.share)}</b></p>`;
@@ -124,44 +127,37 @@
   }
 
   /* ================= Racha ================= */
-  // Conta direta entre `me` e cada outra pessoa, gasto a gasto (sem cruzar dívidas).
-  function directHtml(me) {
-    const by = {};
-    const push = (p, desc, c) => { (by[p] = by[p] || []).push({ desc, c }); };
-    for (const g of S.gastos.slice().sort((a, b) => (a.at || 0) - (b.at || 0))) {
-      const sh = R.shares(g);
-      if (g.paidBy === me) { for (const p in sh) if (p !== me) push(p, g.desc || "Gasto", sh[p]); }
-      else if (sh[me] != null) push(g.paidBy, g.desc || "Gasto", -sh[me]);
-    }
-    for (const a of S.acertos) {
-      if (a.from === me) push(a.to, "Você pagou " + nm(a.to), a.cents);
-      else if (a.to === me) push(a.from, nm(a.from) + " te pagou", -a.cents);
-    }
-    const ps = IDS.filter(p => by[p]);
-    if (!ps.length) return `<p class="empty">Você ainda não tem conta com ninguém.</p>`;
-    return ps.map(p => {
-      const net = by[p].reduce((t, i) => t + i.c, 0);
-      const head = net > 0 ? `<span class="row-v pos">te deve ${brl(net)}</span>` : net < 0 ? `<span class="row-v neg">você deve ${brl(-net)}</span>` : `<span class="row-v muted">quites</span>`;
-      return `<div><div class="row" style="min-height:0;padding:10px 0 4px">${avatar(p)}<span class="row-b"><b>${esc(nm(p))}</b></span>${head}</div>
-        <ul style="padding-left:40px">${by[p].map(i => `<li style="display:flex;gap:8px;padding:3px 0;font-size:14.5px"><span style="flex:1;min-width:0;overflow-wrap:anywhere" class="muted">${esc(i.desc)}</span><span class="num ${i.c > 0 ? "pos" : "neg"}">${i.c > 0 ? "+" : "−"} ${brl(Math.abs(i.c))}</span></li>`).join("")}</ul></div>`;
-    }).join("") + `<p class="muted" style="font-size:13.5px">Verde é o que a pessoa te deve, vermelho é o que você deve a ela. Essa é a conta direta. Em “Pra zerar tudo” o app cruza essas dívidas com as dos outros, então o valor por pessoa pode mudar, mas o seu total é o mesmo.</p>`;
+  // A conta entre `me` e cada outra pessoa, item por item (o mesmo cálculo de "Quem paga quem").
+  function directHtml(me, pairs) {
+    const mine = pairs.filter(t => t.from === me || t.to === me);
+    if (!mine.length) return `<p class="empty">Você ainda não tem conta com ninguém.</p>`;
+    return mine.map(t => {
+      const other = t.from === me ? t.to : t.from;
+      const head = !t.cents ? `<span class="row-v muted">quites</span>` : t.to === me ? `<span class="row-v pos">te deve ${brl(t.cents)}</span>` : `<span class="row-v neg">você deve ${brl(t.cents)}</span>`;
+      return `<div><div class="row" style="min-height:0;padding:10px 0 4px">${avatar(other)}<span class="row-b"><b>${esc(nm(other))}</b></span>${head}</div>
+        <ul style="padding-left:40px">${(t.items || []).map(i => {
+          const plus = i.creditor === me;
+          const desc = i.kind === "acerto" ? (plus ? "Você pagou " + nm(other) : nm(other) + " te pagou") : (i.desc || "Gasto");
+          return `<li style="display:flex;gap:8px;padding:3px 0;font-size:14.5px"><span style="flex:1;min-width:0;overflow-wrap:anywhere" class="muted">${esc(desc)}</span><span class="num ${plus ? "pos" : "neg"}">${plus ? "+" : "−"} ${brl(i.cents)}</span></li>`;
+        }).join("")}</ul></div>`;
+    }).join("") + `<p class="muted" style="font-size:13.5px">Verde é o que a pessoa te deve, vermelho é o que você deve a ela. Só entra o que é entre vocês dois.</p>`;
   }
   let directOpen = false;
   function renderRacha() {
     const dEl = $("#ra-direct"); if (dEl) directOpen = dEl.open;
-    const { bal, tr } = money(), total = S.gastos.reduce((s, g) => s + g.cents, 0);
+    const { bal, tr, pairs } = money(), total = S.gastos.reduce((s, g) => s + g.cents, 0);
     let h = `<h1>Racha</h1>`;
     if (!S.gastos.length && !S.acertos.length) {
       h += `<div class="card"><p class="muted">Aqui aparece quem deve pra quem. Lança o primeiro gasto pra começar.</p><button type="button" class="btn primary big" data-act="novo-gasto">Lançar gasto</button></div>`;
       $("#tab-racha").innerHTML = h; return;
     }
-    h += `<div class="sec"><h2>Pra zerar tudo</h2><div class="card">${tr.length ? `<ul>${tr.map(t => trRow(t, false)).join("")}</ul><p class="muted" style="font-size:13.5px">O app cruza as dívidas pra dar o menor número de Pix. Se A deve pra B e B deve pra você, A já paga direto pra você. O valor de cada um fecha igual no final.</p>` : `<p class="empty">Tudo certo. Ninguém deve nada.</p>`}</div></div>`;
+    h += `<div class="sec"><h2>Quem paga quem</h2><div class="card">${tr.length ? `<ul>${tr.map(t => trRow(t, false)).join("")}</ul><p class="muted" style="font-size:13.5px">Cada dívida é só entre as duas pessoas. Ninguém paga a conta de outro.</p>` : `<p class="empty">Tudo certo. Ninguém deve nada.</p>`}</div></div>`;
     h += `<div class="sec"><h2>Cada um</h2><div class="card"><ul class="rows">${IDS.map(p => {
       const b = bal[p] || { net: 0, paid: 0, share: 0 };
-      const st = b.net > 0 ? `<span class="row-v pos">recebe ${brl(b.net)}</span>` : b.net < 0 ? `<span class="row-v neg">deve ${brl(-b.net)}</span>` : `<span class="row-v muted">zerado</span>`;
+      const st = b.net > 0 ? `<span class="row-v pos">+ ${brl(b.net)}</span>` : b.net < 0 ? `<span class="row-v neg">− ${brl(-b.net)}</span>` : `<span class="row-v muted">zerado</span>`;
       return `<li class="row">${avatar(p)}<span class="row-b"><b>${esc(nm(p))}</b><small>pagou ${brl(b.paid)} · consumiu ${brl(b.share)}</small></span>${st}</li>`;
     }).join("")}</ul></div></div>`;
-    if (S.me) h += `<details class="card" id="ra-direct" ${directOpen ? "open" : ""}><summary><span>Sua conta com cada um</span><small>gasto a gasto</small></summary><div class="in">${directHtml(S.me)}</div></details>`;
+    if (S.me) h += `<details class="card" id="ra-direct" ${directOpen ? "open" : ""}><summary><span>Sua conta com cada um</span><small>gasto a gasto</small></summary><div class="in">${directHtml(S.me, pairs)}</div></details>`;
     const items = S.gastos.map(g => ({ k: "g", x: g })).concat(S.acertos.map(a => ({ k: "a", x: a })))
       .sort((a, b) => String(b.x.day || "").localeCompare(String(a.x.day || "")) || ((b.x.at || 0) - (a.x.at || 0)));
     let list = "", curDay = null;

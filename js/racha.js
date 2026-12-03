@@ -57,7 +57,9 @@
         rem = prod % total;
         base = (prod - rem) / total;
       } else {
-        var q = (cents * p[1]) / total;
+        // cents * peso pode estourar pra Infinity com pesos absurdos; aí divide antes.
+        var fp = cents * p[1];
+        var q = isFinite(fp) ? fp / total : cents * (p[1] / total);
         base = Math.floor(q);
         if (!(base >= 0)) base = 0;
         if (base > cents) base = cents;
@@ -227,6 +229,62 @@
     return out;
   }
 
+  // Acerto caso a caso: uma entrada por par de pessoas com movimento entre elas.
+  // Nunca cruza dívida com terceiro; só compensa o que é entre as mesmas duas pessoas.
+  // Devolve [{from, to, cents, items}] — `from` deve `cents` (>= 0) pra `to`.
+  // items (mais antigo primeiro): {kind, id, desc, day, at, debtor, creditor, cents > 0}.
+  //   gasto pago por P com parte s de Q (Q != P): debtor Q, creditor P, cents s.
+  //   acerto de X pra Y: abate o que X deve a Y, então debtor Y, creditor X.
+  function direct(gastos, acertos) {
+    var pairs = Object.create(null);
+    var seq = 0;
+    function add(debtor, creditor, cents, kind, x, desc) {
+      if (debtor === creditor || !isCents(cents)) return;
+      var a = debtor < creditor ? debtor : creditor;
+      var b = debtor < creditor ? creditor : debtor;
+      var key = JSON.stringify([a, b]);
+      var p = pairs[key] || (pairs[key] = { a: a, b: b, net: 0, items: [] });
+      p.net += debtor === a ? cents : -cents;   // net > 0: a deve pra b
+      p.items.push({
+        kind: kind,
+        id: x._id == null ? null : x._id,
+        desc: desc,
+        day: isPid(x.day) ? x.day : null,
+        at: typeof x.at === "number" && isFinite(x.at) ? x.at : 0,
+        debtor: debtor, creditor: creditor, cents: cents,
+        _i: seq++
+      });
+    }
+
+    list(gastos).forEach(function (g) {
+      var sh = usable(g);
+      if (!sh) return;
+      var desc = typeof g.desc === "string" ? g.desc : "";
+      Object.keys(sh).sort(cmpStr).forEach(function (pid) {
+        if (pid !== g.paidBy) add(pid, g.paidBy, sh[pid], "gasto", g, desc);
+      });
+    });
+    list(acertos).forEach(function (a) {
+      if (usableAcerto(a)) add(a.to, a.from, a.cents, "acerto", a, "");
+    });
+
+    var out = Object.keys(pairs).map(function (key) {
+      var p = pairs[key];
+      // Mais antigo primeiro; desempate por id e, por último, ordem de entrada.
+      p.items.sort(function (x, y) {
+        return x.at - y.at || cmpStr(String(x.id), String(y.id)) || x._i - y._i;
+      });
+      p.items.forEach(function (it) { delete it._i; });
+      return p.net < 0
+        ? { from: p.b, to: p.a, cents: -p.net, items: p.items }
+        : { from: p.a, to: p.b, cents: p.net, items: p.items };
+    });
+    out.sort(function (x, y) {
+      return y.cents - x.cents || cmpStr(x.from, y.from) || cmpStr(x.to, y.to);
+    });
+    return out;
+  }
+
   function validate(gasto, pids) {
     var g = gasto && typeof gasto === "object" ? gasto : {};
     var known = list(pids).filter(isPid);
@@ -244,6 +302,7 @@
     shares: shares,
     balances: balances,
     settle: settle,
+    direct: direct,
     byCategory: byCategory,
     byDay: byDay,
     statement: statement,
