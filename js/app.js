@@ -131,7 +131,7 @@
       h += `<div class="card"><p class="muted">Aqui aparece quem deve pra quem. Lança o primeiro gasto pra começar.</p><button type="button" class="btn primary big" data-act="novo-gasto">Lançar gasto</button></div>`;
       $("#tab-racha").innerHTML = h; return;
     }
-    h += `<div class="sec"><h2>Pra zerar tudo</h2><div class="card">${tr.length ? `<ul>${tr.map(t => trRow(t, false)).join("")}</ul>` : `<p class="empty">Tudo certo. Ninguém deve nada.</p>`}</div></div>`;
+    h += `<div class="sec"><h2>Pra zerar tudo</h2><div class="card">${tr.length ? `<ul>${tr.map(t => trRow(t, false)).join("")}</ul><p class="muted" style="font-size:13.5px">O app cruza as dívidas pra dar o menor número de Pix. Se A deve pra B e B deve pra você, A já paga direto pra você. O valor de cada um fecha igual no final.</p>` : `<p class="empty">Tudo certo. Ninguém deve nada.</p>`}</div></div>`;
     h += `<div class="sec"><h2>Cada um</h2><div class="card"><ul class="rows">${IDS.map(p => {
       const b = bal[p] || { net: 0, paid: 0, share: 0 };
       const st = b.net > 0 ? `<span class="row-v pos">recebe ${brl(b.net)}</span>` : b.net < 0 ? `<span class="row-v neg">deve ${brl(-b.net)}</span>` : `<span class="row-v muted">zerado</span>`;
